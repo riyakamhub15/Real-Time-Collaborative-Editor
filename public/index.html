@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Collaborative Editor - Real-Time Collaborative Editing</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/socket.io-client@4.7.2/dist/socket.io.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback } = React;
+
+        const CollaborativeEditor = () => {
+          const [socket, setSocket] = useState(null);
+          const [documentId, setDocumentId] = useState('doc-default');
+          const [content, setContent] = useState('');
+          const [syncStatus, setSyncStatus] = useState('disconnected');
+          const [users, setUsers] = useState([]);
+          const [operationLog, setOperationLog] = useState([]);
+          const [mode, setMode] = useState('text'); // 'text' or 'drawing'
+          const [drawingColor, setDrawingColor] = useState('#000000');
+          const [drawingSize, setDrawingSize] = useState(5);
+          const [drawingTool, setDrawingTool] = useState('pen'); // 'pen', 'brush', 'eraser'
+          const [isDrawing, setIsDrawing] = useState(false);
+          const lastVersionRef = useRef(0);
+          const pendingOperationsRef = useRef(new Set());
+          const canvasRef = useRef(null);
+          const ctxRef = useRef(null);
+          const drawingPathsRef = useRef([]);
+          const currentPathRef = useRef(null);
+          const lastPointRef = useRef(null);
+
+          // Initialize and resize canvas
+          const initCanvas = useCallback(() => {
+            if (mode === 'drawing' && canvasRef.current) {
+              const canvas = canvasRef.current;
+              const ctx = canvas.getContext('2d');
+              ctxRef.current = ctx;
+              
+              // Set canvas size
+              const rect = canvas.getBoundingClientRect();
+              const dpr = window.devicePixelRatio || 1;
+              const width = rect.width;
+              const height = rect.height;
+              
+              // Set actual canvas size
+              canvas.width = width * dpr;
+              canvas.height = height * dpr;
+              
+              // Scale context to handle device pixel ratio
+              ctx.scale(dpr, dpr);
+              
+              // Set canvas style
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              
+              // Clear and redraw all paths
+              setTimeout(() => {
+                if (ctxRef.current && canvasRef.current) {
+                  const ctx = ctxRef.current;
+                  // Clear the canvas
+                  ctx.clearRect(0, 0, width, height);
+                  
+                  // Redraw all stored paths
+                  if (drawingPathsRef.current && drawingPathsRef.current.length > 0) {
+                    console.log('🖼️ Initializing canvas with', drawingPathsRef.current.length, 'paths');
+                    drawingPathsRef.current.forEach((path, index) => {
+                      if (!path || !path.points || path.points.length === 0) return;
+                      
+                      try {
+                        ctx.strokeStyle = path.color || '#000000';
+                        ctx.lineWidth = path.size || 5;
+                        ctx.globalCompositeOperation = path.tool === 'eraser' ? 'destination-out' : 'source-over';
+                        
+                        ctx.beginPath();
+                        ctx.moveTo(path.points[0].x, path.points[0].y);
+                        
+                        for (let i = 1; i < path.points.length; i++) {
+                          const point = path.points[i];
+                          if (point && point.x !== undefined && point.y !== undefined) {
+                            ctx.lineTo(point.x, point.y);
+                          }
+                        }
+                        
+                        ctx.stroke();
+                      } catch (error) {
+                        console.error('Error drawing path', index, ':', error);
+                      }
+                    });
+                  }
+                }
+              }, 150);
+            }
+          }, [mode]);
+
+          useEffect(() => {
+            initCanvas();
+            
+            const handleResize = () => {
+              if (mode === 'drawing') {
+                initCanvas();
+              }
+            };
+            
+            window.addEventListener('resize', handleResize);
+            return () => window.removeEventListener('resize', handleResize);
+          }, [mode, initCanvas]);
+
+          // Cleanup stuck pending operations (mark as applied after 5 seconds)
+          useEffect(() => {
+            const interval = setInterval(() => {
+              const now = Date.now();
+              setOperationLog(prev => {
+                let updated = false;
+                const newLog = prev.map(op => {
+                  if (op.status === 'pending' && op.createdAt) {
+                    // Check if operation is stuck for more than 5 seconds
+                    if (now - op.createdAt > 5000) {
+                      updated = true;
+                      // Remove from pending operations set
+                      pendingOperationsRef.current.delete(op.id);
+                      console.log(' Auto-marking stuck operation as applied:', op.id);
+                      return { ...op, status: 'applied' };
+                    }
+                  }
+                  return op;
+                });
+                return updated ? newLog : prev;
+              });
+            }, 2000); // Check every 2 seconds
+
+            return () => clearInterval(interval);
+          }, []);
+
+          // Redraw canvas from stored paths
+          const redrawCanvas = useCallback(() => {
+            if (!ctxRef.current || !canvasRef.current) return;
+            
+            const ctx = ctxRef.current;
+            const dpr = window.devicePixelRatio || 1;
+            const width = canvasRef.current.width / dpr;
+            const height = canvasRef.current.height / dpr;
+            
+            // Clear the canvas
+            ctx.clearRect(0, 0, width, height);
+            
+            // Redraw all paths
+            if (drawingPathsRef.current && drawingPathsRef.current.length > 0) {
+              drawingPathsRef.current.forEach((path, index) => {
+                if (!path || !path.points || path.points.length === 0) return;
+                
+                try {
+                  ctx.strokeStyle = path.color || '#000000';
+                  ctx.lineWidth = path.size || 5;
+                  ctx.globalCompositeOperation = path.tool === 'eraser' ? 'destination-out' : 'source-over';
+                  
+                  ctx.beginPath();
+                  ctx.moveTo(path.points[0].x, path.points[0].y);
+                  
+                  for (let i = 1; i < path.points.length; i++) {
+                    const point = path.points[i];
+                    if (point && point.x !== undefined && point.y !== undefined) {
+                      ctx.lineTo(point.x, point.y);
+                    }
+                  }
+                  
+                  ctx.stroke();
+                } catch (error) {
+                  console.error('Error redrawing path', index, ':', error);
+                }
+              });
+            }
+          }, []);
+
+          useEffect(() => {
+            console.log(' Initializing socket connection...');
+            
+            // Determine server URL - use the same origin as the page (same port)
+            // This ensures the client connects to the same server that served the page
+            const serverUrl = window.location.origin;
+            
+            console.log(' Connecting to server:', serverUrl);
+            console.log(' Current location:', window.location.href);
+            console.log(' Server URL:', serverUrl);
+            
+            const newSocket = io(serverUrl, {
+              reconnection: true,
+              reconnectionDelay: 1000,
+              reconnectionAttempts: Infinity,
+              reconnectionDelayMax: 5000,
+              transports: ['websocket', 'polling'],
+              timeout: 20000,
+              forceNew: false,
+              autoConnect: true
+            });
+
+            newSocket.on('connect', () => {
+              console.log(' Connected to Collaborative Editor server');
+              setSyncStatus('connected');
+              newSocket.emit('join-document', { documentId });
+            });
+
+            newSocket.on('connect_error', (error) => {
+              console.error(' Connection error:', error);
+              console.error(' Error details:', {
+                message: error.message,
+                type: error.type,
+                description: error.description,
+                serverUrl: serverUrl
+              });
+              setSyncStatus('error');
+            });
+
+            newSocket.on('document-state', (data) => {
+              console.log(' Received document state:', data);
+              setContent(data.content || '');
+              if (data.drawingPaths && Array.isArray(data.drawingPaths)) {
+                console.log(' Loading', data.drawingPaths.length, 'drawing paths');
+                drawingPathsRef.current = data.drawingPaths;
+                // Redraw canvas if in drawing mode
+                if (mode === 'drawing') {
+                  setTimeout(() => {
+                    if (ctxRef.current && canvasRef.current) {
+                      console.log(' Redrawing canvas with', data.drawingPaths.length, 'paths');
+                      redrawCanvas();
+                    }
+                  }, 200);
+                }
+              } else {
+                drawingPathsRef.current = [];
+              }
+              lastVersionRef.current = data.version || 0;
+              setSyncStatus('synced');
+            });
+
+            newSocket.on('operation-broadcast', (data) => {
+              console.log(' Operation broadcast received:', data);
+              const { operation, version, correlationId, userId } = data;
+
+              // Check if this is our own operation (already applied optimistically)
+              const isOwnOperation = pendingOperationsRef.current.has(correlationId);
+              
+              if (isOwnOperation) {
+                console.log('⏭ Received own operation back:', correlationId);
+                pendingOperationsRef.current.delete(correlationId);
+                lastVersionRef.current = version;
+                setSyncStatus('synced');
+                
+                // Update operation log status - mark as applied
+                setOperationLog(prev => {
+                  const updated = prev.map(op => 
+                    op.id === correlationId ? { ...op, status: 'applied' } : op
+                  );
+                  // If operation not in log yet, add it
+                  if (!updated.some(op => op.id === correlationId)) {
+                    return [...updated.slice(-99), {
+                      id: correlationId,
+                      type: operation.type,
+                      timestamp: new Date().toLocaleTimeString(),
+                      status: 'applied',
+                      createdAt: Date.now()
+                    }];
+                  }
+                  return updated;
+                });
+                return;
+              }
+
+              // Apply operation from other users
+              if (operation.type === 'insert') {
+                setContent(prev => {
+                  // Use the correct position for insertion
+                  const pos = operation.position !== undefined ? operation.position : prev.length;
+                  return prev.substring(0, pos) + operation.content + prev.substring(pos);
+                });
+              } else if (operation.type === 'delete') {
+                setContent(prev => {
+                  const pos = operation.position !== undefined ? operation.position : 0;
+                  const len = operation.length || 1;
+                  return prev.substring(0, pos) + prev.substring(pos + len);
+                });
+              } else if (operation.type === 'replace') {
+                setContent(operation.content);
+              } else if (operation.type === 'draw-start') {
+                // Start a new drawing path from another user
+                console.log(' Received draw-start from another user:', operation.pathId);
+                const newPath = {
+                  id: operation.pathId,
+                  userId: userId,
+                  color: operation.color,
+                  size: operation.size,
+                  tool: operation.tool,
+                  points: [operation.point]
+                };
+                // Check if path already exists (avoid duplicates)
+                if (!drawingPathsRef.current.find(p => p.id === operation.pathId)) {
+                  drawingPathsRef.current.push(newPath);
+                }
+                // Draw immediately if in drawing mode and canvas is ready
+                if (mode === 'drawing' && ctxRef.current) {
+                  setTimeout(() => {
+                    if (ctxRef.current) {
+                      drawPoint(operation.point, operation.color, operation.size, operation.tool);
+                    }
+                  }, 10);
+                }
+              } else if (operation.type === 'draw-move') {
+                // Add point to existing path from another user
+                const path = drawingPathsRef.current.find(p => p.id === operation.pathId);
+                if (path) {
+                  // Avoid duplicate points
+                  const lastPoint = path.points[path.points.length - 1];
+                  if (!lastPoint || lastPoint.x !== operation.point.x || lastPoint.y !== operation.point.y) {
+                    path.points.push(operation.point);
+                  }
+                  
+                  // Draw the line if we have at least 2 points and canvas is ready
+                  if (mode === 'drawing' && ctxRef.current && path.points.length >= 2) {
+                    setTimeout(() => {
+                      if (ctxRef.current && path.points.length >= 2) {
+                        const prevPoint = path.points[path.points.length - 2];
+                        const currentPoint = path.points[path.points.length - 1];
+                        drawLine(prevPoint, currentPoint, operation.color, operation.size, operation.tool);
+                      }
+                    }, 10);
+                  }
+                } else {
+                  // Path doesn't exist, create it (shouldn't happen, but handle gracefully)
+                  console.warn(' Received draw-move for non-existent path:', operation.pathId);
+                  const newPath = {
+                    id: operation.pathId,
+                    userId: userId,
+                    color: operation.color,
+                    size: operation.size,
+                    tool: operation.tool,
+                    points: [operation.point]
+                  };
+                  drawingPathsRef.current.push(newPath);
+                }
+              } else if (operation.type === 'draw-end') {
+                // Finalize path from another user
+                console.log(' Received draw-end for path:', operation.pathId);
+                const path = drawingPathsRef.current.find(p => p.id === operation.pathId);
+                if (path && mode === 'drawing') {
+                  // Redraw to ensure everything is in sync
+                  setTimeout(() => {
+                    redrawCanvas();
+                  }, 50);
+                }
+              } else if (operation.type === 'clear-canvas') {
+                // Clear all drawings from another user
+                console.log(' Received clear-canvas from another user');
+                drawingPathsRef.current = [];
+                if (mode === 'drawing' && ctxRef.current && canvasRef.current) {
+                  const dpr = window.devicePixelRatio || 1;
+                  ctxRef.current.clearRect(0, 0, canvasRef.current.width / dpr,
+                                         canvasRef.current.height / dpr);
+                }
+              }
+
+              lastVersionRef.current = version;
+              setSyncStatus('synced');
+
+              // Only add to log if this is from another user (not our own operation)
+              // Our own operations are already in the log and will be updated by the pending check above
+              if (!pendingOperationsRef.current.has(correlationId)) {
+                setOperationLog(prev => {
+                  // Check if this operation already exists in the log
+                  const exists = prev.some(op => op.id === correlationId);
+                  if (!exists) {
+                    return [...prev.slice(-99), {
+                      id: correlationId,
+                      type: operation.type,
+                      timestamp: new Date().toLocaleTimeString(),
+                      status: 'applied',
+                      userId: userId,
+                      createdAt: Date.now()
+                    }];
+                  }
+                  return prev;
+                });
+              }
+            });
+
+            newSocket.on('operation-ack', (data) => {
+              console.log(' Operation acknowledged:', data);
+              const { correlationId, success, version } = data;
+              
+              if (success) {
+                setSyncStatus('synced');
+                if (version) {
+                  lastVersionRef.current = version;
+                }
+                
+                // Update operation log status if it exists
+                if (correlationId) {
+                  setOperationLog(prev => {
+                    const exists = prev.some(op => op.id === correlationId);
+                    if (exists) {
+                      return prev.map(op => 
+                        op.id === correlationId ? { ...op, status: 'applied' } : op
+                      );
+                    } else {
+                      // Add to log if not exists (shouldn't happen, but just in case)
+                      return [...prev.slice(-99), {
+                        id: correlationId,
+                        type: 'unknown',
+                        timestamp: new Date().toLocaleTimeString(),
+                        status: 'applied'
+                      }];
+                    }
+                  });
+                  
+                  // Remove from pending if still there
+                  pendingOperationsRef.current.delete(correlationId);
+                }
+              } else {
+                setSyncStatus('error');
+                if (correlationId) {
+                  setOperationLog(prev => prev.map(op => 
+                    op.id === correlationId ? { ...op, status: 'error' } : op
+                  ));
+                  pendingOperationsRef.current.delete(correlationId);
+                }
+              }
+            });
+
+            newSocket.on('presence-update', (data) => {
+              console.log(' Presence update:', data);
+              setUsers(data.users || []);
+            });
+
+            newSocket.on('error', (error) => {
+              console.error(' Socket error:', error);
+              setSyncStatus('error');
+            });
+
+            newSocket.on('disconnect', (reason) => {
+              console.log(' Disconnected from server:', reason);
+              setSyncStatus('disconnected');
+            });
+
+            newSocket.on('reconnect', (attemptNumber) => {
+              console.log(' Reconnected to server after', attemptNumber, 'attempts');
+              setSyncStatus('connected');
+              newSocket.emit('join-document', { documentId });
+            });
+
+            newSocket.on('reconnect_attempt', (attemptNumber) => {
+              console.log(' Reconnection attempt', attemptNumber);
+              setSyncStatus('syncing');
+            });
+
+            newSocket.on('reconnect_error', (error) => {
+              console.error(' Reconnection error:', error);
+              setSyncStatus('error');
+            });
+
+            newSocket.on('reconnect_failed', () => {
+              console.error(' Reconnection failed');
+              setSyncStatus('error');
+            });
+
+            setSocket(newSocket);
+
+            return () => {
+              newSocket.disconnect();
+            };
+          }, [documentId]);
+
+          const handleContentChange = useCallback((e) => {
+            const newContent = e.target.value;
+            const previousContent = content;
+            
+            setContent(newContent);
+            setSyncStatus('syncing');
+
+            let operation;
+            if (newContent.length > previousContent.length) {
+              const insertedText = newContent.substring(previousContent.length);
+              operation = {
+                type: 'insert',
+                content: insertedText,
+                position: previousContent.length
+              };
+            } else if (newContent.length < previousContent.length) {
+              const deletedLength = previousContent.length - newContent.length;
+              operation = {
+                type: 'delete',
+                position: newContent.length,
+                length: deletedLength
+              };
+            } else {
+              operation = {
+                type: 'replace',
+                content: newContent
+              };
+            }
+
+            if (socket && operation) {
+              const correlationId = `op-${Date.now()}-${Math.random()}`;
+              
+              // Track this as a pending operation we sent
+              pendingOperationsRef.current.add(correlationId);
+              
+              console.log(`→ Sending operation: ${correlationId}`);
+              socket.emit('edit-operation', {
+                documentId,
+                operation,
+                correlationId
+              });
+
+              setOperationLog(prev => [...prev.slice(-99), {
+                id: correlationId,
+                type: operation.type,
+                timestamp: new Date().toLocaleTimeString(),
+                status: 'pending',
+                createdAt: Date.now()
+              }]);
+            }
+          }, [content, socket, documentId]);
+
+          // Drawing helper functions
+          const drawPoint = useCallback((point, color, size, tool) => {
+            if (!ctxRef.current) return;
+            const ctx = ctxRef.current;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = size;
+            ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
+            ctx.beginPath();
+            ctx.arc(point.x, point.y, size / 2, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+          }, []);
+
+          const drawLine = useCallback((from, to, color, size, tool) => {
+            if (!ctxRef.current) return;
+            const ctx = ctxRef.current;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = size;
+            ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
+            ctx.beginPath();
+            ctx.moveTo(from.x, from.y);
+            ctx.lineTo(to.x, to.y);
+            ctx.stroke();
+          }, []);
+
+          // Get canvas coordinates from mouse/touch event
+          const getCanvasPoint = useCallback((e) => {
+            if (!canvasRef.current) return null;
+            const canvas = canvasRef.current;
+            const rect = canvas.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            // Canvas is scaled by DPR, but we want coordinates in the scaled space
+            return {
+              x: (clientX - rect.left),
+              y: (clientY - rect.top)
+            };
+          }, []);
+
+          // Drawing event handlers
+          const handleDrawStart = useCallback((e) => {
+            if (mode !== 'drawing' || !socket) return;
+            e.preventDefault();
+            const point = getCanvasPoint(e);
+            if (!point) return;
+
+            setIsDrawing(true);
+            const pathId = `path-${Date.now()}-${Math.random()}`;
+            currentPathRef.current = {
+              id: pathId,
+              userId: null,
+              color: drawingTool === 'eraser' ? '#FFFFFF' : drawingColor,
+              size: drawingSize,
+              tool: drawingTool,
+              points: [point]
+            };
+            lastPointRef.current = point;
+
+            // Draw locally
+            drawPoint(point, currentPathRef.current.color, currentPathRef.current.size, drawingTool);
+
+            // Send to server
+            const correlationId = `draw-start-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+            pendingOperationsRef.current.add(correlationId);
+            
+            console.log('🖊️ Sending draw-start operation:', correlationId);
+            
+            socket.emit('draw-operation', {
+              documentId,
+              operation: {
+                type: 'draw-start',
+                pathId,
+                point,
+                color: currentPathRef.current.color,
+                size: currentPathRef.current.size,
+                tool: drawingTool
+              },
+              correlationId
+            });
+
+            drawingPathsRef.current.push(currentPathRef.current);
+            
+            setOperationLog(prev => [...prev.slice(-99), {
+              id: correlationId,
+              type: 'draw-start',
+              timestamp: new Date().toLocaleTimeString(),
+              status: 'pending',
+              createdAt: Date.now()
+            }]);
+          }, [mode, socket, documentId, drawingColor, drawingSize, drawingTool, getCanvasPoint, drawPoint]);
+
+          const handleDrawMove = useCallback((e) => {
+            if (mode !== 'drawing' || !isDrawing || !socket || !currentPathRef.current) return;
+            e.preventDefault();
+            const point = getCanvasPoint(e);
+            if (!point || !lastPointRef.current) return;
+
+            // Draw locally
+            drawLine(lastPointRef.current, point, currentPathRef.current.color, 
+                    currentPathRef.current.size, drawingTool);
+            
+            currentPathRef.current.points.push(point);
+            lastPointRef.current = point;
+
+            // Send to server (throttled to reduce network traffic)
+            // Only log every 10th point to avoid log spam
+            if (currentPathRef.current.points.length % 3 === 0) {
+              const correlationId = `draw-move-${Date.now()}-${Math.random()}`;
+              pendingOperationsRef.current.add(correlationId);
+              
+              socket.emit('draw-operation', {
+                documentId,
+                operation: {
+                  type: 'draw-move',
+                  pathId: currentPathRef.current.id,
+                  point,
+                  color: currentPathRef.current.color,
+                  size: currentPathRef.current.size,
+                  tool: drawingTool
+                },
+                correlationId
+              });
+              
+              // Only log occasionally to avoid log spam
+              if (currentPathRef.current.points.length % 30 === 0) {
+                setOperationLog(prev => [...prev.slice(-99), {
+                  id: correlationId,
+                  type: 'draw-move',
+                  timestamp: new Date().toLocaleTimeString(),
+                  status: 'pending'
+                }]);
+              }
+            }
+          }, [mode, isDrawing, socket, documentId, drawingTool, getCanvasPoint, drawLine]);
+
+          const handleDrawEnd = useCallback((e) => {
+            if (mode !== 'drawing' || !isDrawing || !socket || !currentPathRef.current) return;
+            e.preventDefault();
+            setIsDrawing(false);
+
+            // Send to server
+            const correlationId = `draw-end-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+            pendingOperationsRef.current.add(correlationId);
+            
+            console.log('🖊️ Sending draw-end operation:', correlationId);
+            
+            socket.emit('draw-operation', {
+              documentId,
+              operation: {
+                type: 'draw-end',
+                pathId: currentPathRef.current.id
+              },
+              correlationId
+            });
+
+            // Add to operation log
+            setOperationLog(prev => [...prev.slice(-99), {
+              id: correlationId,
+              type: 'draw-end',
+              timestamp: new Date().toLocaleTimeString(),
+              status: 'pending',
+              createdAt: Date.now()
+            }]);
+
+            currentPathRef.current = null;
+            lastPointRef.current = null;
+          }, [mode, isDrawing, socket, documentId]);
+
+          const handleClearCanvas = useCallback(() => {
+            if (!socket) return;
+            if (!window.confirm('Are you sure you want to clear the entire canvas? This will clear for all users.')) {
+              return;
+            }
+            
+            drawingPathsRef.current = [];
+            if (ctxRef.current && canvasRef.current) {
+              ctxRef.current.clearRect(0, 0, canvasRef.current.width / window.devicePixelRatio,
+                                     canvasRef.current.height / window.devicePixelRatio);
+            }
+            
+            const correlationId = `draw-${Date.now()}-${Math.random()}`;
+            pendingOperationsRef.current.add(correlationId);
+            
+            socket.emit('draw-operation', {
+              documentId,
+              operation: {
+                type: 'clear-canvas'
+              },
+              correlationId
+            });
+            
+            setOperationLog(prev => [...prev.slice(-99), {
+              id: correlationId,
+              type: 'clear-canvas',
+              timestamp: new Date().toLocaleTimeString(),
+              status: 'pending',
+              createdAt: Date.now()
+            }]);
+          }, [socket, documentId]);
+
+          const statusColor = syncStatus === 'connected' ? '#90EE90' :
+                             syncStatus === 'synced' ? '#87CEEB' :
+                             syncStatus === 'syncing' ? '#FFD700' :
+                             syncStatus === 'error' ? '#FF6B6B' : '#CCCCCC';
+
+          return (
+            <div style={{
+              display: 'flex',
+              height: '100vh',
+              fontFamily: 'Arial, sans-serif',
+              backgroundColor: '#f5f5f5'
+            }}>
+              {/* LEFT SIDEBAR */}
+              <div style={{
+                width: '250px',
+                backgroundColor: '#fff',
+                borderRight: '1px solid #e0e0e0',
+                padding: '15px',
+                overflowY: 'auto',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+              }}>
+                <h2 style={{ marginTop: 0, color: '#333', fontSize: '18px' }}> Collaborative Editor</h2>
+                
+                <div style={{
+                  padding: '10px',
+                  borderRadius: '5px',
+                  marginBottom: '15px',
+                  backgroundColor: statusColor,
+                  color: '#000',
+                  fontSize: '12px',
+                  fontWeight: 'bold'
+                }}>
+                   Status: {syncStatus.toUpperCase()}
+                  {(syncStatus === 'disconnected' || syncStatus === 'error') && (
+                    <button
+                      onClick={() => {
+                        if (socket) {
+                          socket.disconnect();
+                          socket.connect();
+                        }
+                        window.location.reload();
+                      }}
+                      style={{
+                        marginTop: '8px',
+                        padding: '6px 12px',
+                        backgroundColor: '#3498db',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        fontSize: '11px',
+                        fontWeight: 'bold',
+                        width: '100%'
+                      }}
+                    >
+                       Reconnect
+                    </button>
+                  )}
+                </div>
+
+                <div style={{
+                  padding: '10px',
+                  backgroundColor: '#f9f9f9',
+                  borderRadius: '5px',
+                  marginBottom: '15px',
+                  fontSize: '12px'
+                }}>
+                  <strong>Document:</strong> {documentId}
+                  <br />
+                  <strong>Version:</strong> {lastVersionRef.current}
+                  <br />
+                  <strong>Mode:</strong> {mode === 'text' ? ' Text' : 'Drawing'}
+                  <br />
+                  {mode === 'text' && <><strong>Characters:</strong> {content.length}</>}
+                  {mode === 'drawing' && <><strong>Paths:</strong> {drawingPathsRef.current.length}</>}
+                </div>
+
+                <h3 style={{ fontSize: '14px', marginTop: '20px', marginBottom: '10px' }}> Active Users</h3>
+                {users.length === 0 ? (
+                  <p style={{ color: '#999', fontSize: '12px' }}>No users connected</p>
+                ) : (
+                  users.map(user => (
+                    <div key={user.socketId} style={{
+                      padding: '8px',
+                      marginBottom: '5px',
+                      backgroundColor: user.color + '30',
+                      borderLeft: `3px solid ${user.color}`,
+                      borderRadius: '3px',
+                      fontSize: '12px'
+                    }}>
+                      <strong style={{ color: user.color }}>{user.userName}</strong>
+                      <div style={{ fontSize: '10px', color: '#666' }}>ID: {user.userId.substring(0, 8)}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* MAIN CONTENT */}
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+                {/* HEADER */}
+                <div style={{
+                  backgroundColor: '#2c3e50',
+                  color: 'white',
+                  padding: '15px',
+                  boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                }}>
+                  <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 'bold' }}> Collaborative Editor</h1>
+                  <p style={{ margin: '5px 0 0 0', fontSize: '14px', opacity: 0.8 }}>Real-time Collaborative Document Editing & Drawing</p>
+                  
+                  {/* MODE TOGGLE */}
+                  <div style={{ marginTop: '10px', display: 'flex', gap: '10px' }}>
+                    <button
+                      onClick={() => setMode('text')}
+                      style={{
+                        padding: '8px 16px',
+                        backgroundColor: mode === 'text' ? '#3498db' : '#34495e',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        fontSize: '14px',
+                        fontWeight: 'bold'
+                      }}
+                    >
+                       Text Editor
+                    </button>
+                    <button
+                      onClick={() => setMode('drawing')}
+                      style={{
+                        padding: '8px 16px',
+                        backgroundColor: mode === 'drawing' ? '#3498db' : '#34495e',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        fontSize: '14px',
+                        fontWeight: 'bold'
+                      }}
+                    >
+                       Drawing Mode
+                    </button>
+                  </div>
+                </div>
+
+                {/* DRAWING TOOLS BAR */}
+                {mode === 'drawing' && (
+                  <div style={{
+                    backgroundColor: '#ecf0f1',
+                    padding: '10px',
+                    borderBottom: '1px solid #bdc3c7',
+                    display: 'flex',
+                    gap: '15px',
+                    alignItems: 'center',
+                    flexWrap: 'wrap'
+                  }}>
+                    <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                      <button
+                        onClick={() => setDrawingTool('pen')}
+                        style={{
+                          padding: '8px 12px',
+                          backgroundColor: drawingTool === 'pen' ? '#3498db' : '#fff',
+                          color: drawingTool === 'pen' ? '#fff' : '#333',
+                          border: '1px solid #bdc3c7',
+                          borderRadius: '5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                         Pen
+                      </button>
+                      <button
+                        onClick={() => setDrawingTool('brush')}
+                        style={{
+                          padding: '8px 12px',
+                          backgroundColor: drawingTool === 'brush' ? '#3498db' : '#fff',
+                          color: drawingTool === 'brush' ? '#fff' : '#333',
+                          border: '1px solid #bdc3c7',
+                          borderRadius: '5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                         Brush
+                      </button>
+                      <button
+                        onClick={() => setDrawingTool('eraser')}
+                        style={{
+                          padding: '8px 12px',
+                          backgroundColor: drawingTool === 'eraser' ? '#e74c3c' : '#fff',
+                          color: drawingTool === 'eraser' ? '#fff' : '#333',
+                          border: '1px solid #bdc3c7',
+                          borderRadius: '5px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                         Eraser
+                      </button>
+                    </div>
+                    
+                    <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold' }}>Color:</label>
+                      <input
+                        type="color"
+                        value={drawingColor}
+                        onChange={(e) => setDrawingColor(e.target.value)}
+                        style={{ width: '40px', height: '30px', cursor: 'pointer', border: '1px solid #bdc3c7' }}
+                      />
+                    </div>
+                    
+                    <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold' }}>Size:</label>
+                      <input
+                        type="range"
+                        min="1"
+                        max="50"
+                        value={drawingSize}
+                        onChange={(e) => setDrawingSize(parseInt(e.target.value))}
+                        style={{ width: '100px' }}
+                      />
+                      <span style={{ fontSize: '12px', minWidth: '30px' }}>{drawingSize}px</span>
+                    </div>
+                    
+                    <button
+                      onClick={handleClearCanvas}
+                      style={{
+                        padding: '8px 12px',
+                        backgroundColor: '#e74c3c',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: '5px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        fontWeight: 'bold'
+                      }}
+                    >
+                       Clear Canvas
+                    </button>
+                  </div>
+                )}
+
+                {/* TEXT EDITOR */}
+                {mode === 'text' && (
+                  <textarea
+                    value={content}
+                    onChange={handleContentChange}
+                    placeholder="Start typing here... Your edits will sync in real-time! "
+                    style={{
+                      flex: 1,
+                      padding: '15px',
+                      fontSize: '14px',
+                      fontFamily: 'monospace',
+                      border: 'none',
+                      resize: 'none',
+                      outline: 'none',
+                      backgroundColor: syncStatus === 'error' ? '#fff5f5' : '#fff'
+                    }}
+                  />
+                )}
+
+                {/* DRAWING CANVAS */}
+                {mode === 'drawing' && (
+                  <div style={{ flex: 1, position: 'relative', backgroundColor: '#fff', overflow: 'hidden' }}>
+                    <canvas
+                      ref={canvasRef}
+                      onMouseDown={handleDrawStart}
+                      onMouseMove={handleDrawMove}
+                      onMouseUp={handleDrawEnd}
+                      onMouseLeave={handleDrawEnd}
+                      onTouchStart={handleDrawStart}
+                      onTouchMove={handleDrawMove}
+                      onTouchEnd={handleDrawEnd}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        cursor: drawingTool === 'eraser' ? 'grab' : 'crosshair',
+                        touchAction: 'none'
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* OPERATION LOG */}
+                <div style={{
+                  backgroundColor: '#ecf0f1',
+                  borderTop: '1px solid #bdc3c7',
+                  maxHeight: '150px',
+                  overflowY: 'auto',
+                  padding: '10px'
+                }}>
+                  <div style={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '10px' }}>
+                     Operation Log ({operationLog.length})
+                  </div>
+                  <div style={{
+                    fontSize: '11px',
+                    fontFamily: 'monospace',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                    gap: '5px'
+                  }}>
+                    {operationLog.map((op, idx) => (
+                      <div key={idx} style={{
+                        padding: '5px',
+                        backgroundColor: op.status === 'applied' ? '#d4edda' : '#fff3cd',
+                        borderRadius: '3px',
+                        border: '1px solid #ccc'
+                      }}>
+                        <strong>[{op.timestamp}]</strong> {op.type}
+                        <br />ID: {op.id.substring(0, 12)}...
+                        <br />Status: {op.status === 'applied' ? '' : ''} {op.status}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<CollaborativeEditor />);
+    </script>
+</body>
+</html>
+
