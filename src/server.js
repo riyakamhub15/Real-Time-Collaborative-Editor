@@ -453,11 +453,13 @@ const PORT = process.env.PORT || 3001;
 async function startServer() {
   await connectMongoDB();
   
-  server.listen(PORT, () => {
-    logger.info(` Collaborative Editor server running on http://localhost:${PORT}`);
-    logger.info(` Debug endpoint: http://localhost:${PORT}/debug/rooms`);
-    logger.info(` Health check: http://localhost:${PORT}/health`);
-  });
+ const PORT = process.env.PORT || 3005;
+
+server.listen(PORT, "0.0.0.0", () => {
+  logger.info(`Collaborative Editor server running on port ${PORT}`);
+  logger.info(`Debug endpoint: /debug/rooms`);
+  logger.info(`Health check: /health`);
+});
 }
 
 startServer().catch(error => {
