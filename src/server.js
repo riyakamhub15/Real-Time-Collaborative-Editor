@@ -448,22 +448,20 @@ app.get('/metrics', (req, res) => {
 });
 
 // Start server
-const PORT = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3005;
 
 async function startServer() {
   await connectMongoDB();
-  
- const PORT = process.env.PORT || 3005;
 
-server.listen(PORT, "0.0.0.0", () => {
-  logger.info(`Collaborative Editor server running on port ${PORT}`);
-  logger.info(`Debug endpoint: /debug/rooms`);
-  logger.info(`Health check: /health`);
-});
+  server.listen(PORT, "0.0.0.0", () => {
+    logger.info(`Collaborative Editor server running on port ${PORT}`);
+    logger.info("Debug endpoint: /debug/rooms");
+    logger.info("Health check: /health");
+  });
 }
 
 startServer().catch(error => {
-  logger.error('Failed to start server: ' + error.message);
+  logger.error("Failed to start server: " + error.message);
   process.exit(1);
 });
 
