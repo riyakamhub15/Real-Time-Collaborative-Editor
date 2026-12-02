@@ -1,7 +1,6 @@
 {
   "name": "collaborative-text-editor",
   "version": "1.0.0",
-  "type": "module",
   "description": "Real-Time Collaborative Text Editor",
   "main": "src/server.js",
   "scripts": {
