@@ -7,7 +7,9 @@ function useSocket() {
   const [syncStatus, setSyncStatus] = useState("disconnected");
 
   useEffect(() => {
-    const newSocket = io(window.location.origin, {
+    const newSocket = io(
+  import.meta.env.VITE_SERVER_URL || window.location.origin,
+  {
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionAttempts: Infinity,
