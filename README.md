@@ -1,178 +1,187 @@
-# Real-Time Collaborative Editor - FIXED VERSION WITH GUARANTEED SYNCHRONIZATION
+# Real-Time Collaborative Editor
 
-## What Was Fixed
+A full-stack real-time collaborative editor that allows multiple users to work together on a shared document, edit text simultaneously, and collaborate through a shared drawing canvas.
 
-**CRITICAL ISSUE FOUND AND FIXED:**
-The original synchronization problem was caused by:
-1. Broadcasting only to OTHER users (`socket.to()`) instead of ALL users (`io.to()`)
-2. Missing proper event handlers on the client
-3. Lack of comprehensive logging to diagnose issues
-4. No in-memory fallback when database unavailable
+ **Live Demo:** [Try the Application](https://real-time-collaborative-editor-three.vercel.app/)
 
-**NEW FIXES IMPLEMENTED:**
- Broadcasting to ALL users in the room (including sender)
- Proper operation persistence and versioning
- Comprehensive logging at every step
- Automatic connection recovery
- In-memory storage (no database required to start)
- Real-time sync tracking and metrics
+ **GitHub Repository:** [Real-Time-Collaborative-Editor](https://github.com/riyakamhub15/Real-Time-Collaborative-Editor)
 
 ---
 
-## Installation Steps
+##  Features
 
-### Prerequisites
-- Node.js 18+ (https://nodejs.org/)
-- npm (comes with Node.js)
+- **Real-Time Collaboration:** Multiple users can edit the same document simultaneously.
+- **Live Text Editing:** Changes are synchronized between connected users using Socket.IO.
+- **Collaborative Drawing:** Draw on a shared canvas with real-time synchronization.
+- **Drawing Tools:** Supports drawing, color selection, brush size and eraser functionality.
+- **Active Users:** View users currently connected to the document.
+- **Operation Tracking:** Monitor editing and drawing operations through an operation log.
+- **Document Rooms:** Users can join shared document rooms.
+- **Connection Status:** Monitor the real-time connection and synchronization status.
+- **Modular Architecture:** Reusable React components and custom hooks for maintainable code.
 
-### Step 1: Install Dependencies
+##  Tech Stack
+
+| Category | Technologies |
+|---|---|
+| Frontend | React.js, Vite, CSS |
+| Backend | Node.js, Express.js |
+| Real-Time Communication | Socket.IO |
+| Database | MongoDB (optional, with in-memory fallback) |
+| Version Control | Git, GitHub |
+| Frontend Deployment | Vercel |
+| Backend Deployment | Render |
+
+##  Project Architecture
+
+```text
+Real-Time-Collaborative-Editor/
+│
+├── frontend/
+│   ├── index.html
+│   └── src/
+│       ├── components/
+│       │   ├── ActiveUsers.jsx
+│       │   ├── DrawingCanvas.jsx
+│       │   ├── DrawingToolbar.jsx
+│       │   ├── EditorHeader.jsx
+│       │   ├── OperationLog.jsx
+│       │   └── TextEditor.jsx
+│       │
+│       ├── hooks/
+│       │   ├── useCanvas.js
+│       │   ├── useDrawing.js
+│       │   ├── useSocket.js
+│       │   └── useTextEditor.js
+│       │
+│       ├── styles/
+│       │   └── global.css
+│       │
+│       ├── App.jsx
+│       └── main.jsx
+│
+├── public/
+│   └── index.html
+│
+├── src/
+│   └── server.js
+│
+├── .env
+├── .gitignore
+├── package.json
+├── vite.config.js
+└── README.md
+```
+
+##  Installation and Setup
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/riyakamhub15/Real-Time-Collaborative-Editor.git
+```
+
+```bash
+cd Real-Time-Collaborative-Editor
+```
+
+### 2. Install Dependencies
 
 ```bash
 npm install
 ```
 
-### Step 2: Create .env File
+### 3. Configure Environment Variables
 
-Create a `.env` file in the root directory with the following content:
+Create a `.env` file in the project root:
 
 ```env
 NODE_ENV=development
-PORT=3001
+PORT=3005
 
-# MongoDB (optional - uses in-memory if not available)
-MONGODB_URI=mongodb://localhost:27017/udits
+MONGODB_URI=
 
-# Redis (optional)
-REDIS_HOST=localhost
-REDIS_PORT=6379
+JWT_SECRET=your_secret_key
 
-# JWT
-JWT_SECRET=dev-secret-key-change-in-production
-
-# WebSocket
 WS_PING_TIMEOUT=60000
 WS_PING_INTERVAL=25000
 
-# Logging
 LOG_LEVEL=debug
 ```
 
-### Step 3: Run the Server
+MongoDB is optional in the current implementation. The application supports in-memory storage when a database connection is unavailable.
+
+### 4. Start the Backend
 
 ```bash
-# Development mode (with auto-reload)
 npm run dev
-
-# Production mode
-npm start
 ```
 
-You should see:
+Backend runs at:
+
+```text
+http://localhost:3005
 ```
- Server running on http://localhost:3001
- Debug endpoint: http://localhost:3001/debug/rooms
- Health check: http://localhost:3001/health
-```
 
-### Step 4: Test in Browser
+### 5. Start the Frontend
 
-1. Open `http://localhost:3001` in **first browser window**
-2. Open `http://localhost:3001` in **second browser window**
-3. Type in one window - you should see text appear in the other **INSTANTLY**
-4. Check console (F12) for synchronization logs
+Open another terminal in the project root:
 
----
-
-## Debugging
-
-### Check if server is running:
 ```bash
-curl http://localhost:3001/health
+npm run client
 ```
 
-Expected output:
-```json
-{
-  "status": "healthy",
-  "timestamp": "2025-11-06T09:55:00Z",
-  "uptime": 15.234,
-  "activeConnections": 2
-}
+Frontend runs at:
+
+```text
+http://localhost:5173
 ```
 
-### Check active rooms and users:
-```bash
-curl http://localhost:3001/debug/rooms
-```
+##  Deployment
 
-### Check metrics:
-```bash
-curl http://localhost:3001/metrics
-```
+The application is deployed using:
+
+- **Frontend:** Vercel
+- **Backend:** Render
+
+| Service | Deployment URL |
+|---|---|
+| Frontend | https://real-time-collaborative-editor-three.vercel.app/ |
+| Backend | https://real-time-collaborative-editor-bkdn.onrender.com |
+| Backend Health Check | https://real-time-collaborative-editor-bkdn.onrender.com/health |
+
+The frontend connects to the backend through the `VITE_SERVER_URL` environment variable.
+
+##  Key Learning Outcomes
+
+Building this project provided hands-on experience with:
+
+- **Full-Stack Development:** Building and integrating a React frontend with a Node.js and Express backend.
+- **Real-Time Communication:** Implementing bidirectional communication using Socket.IO for instant updates between connected users.
+- **Collaborative Editing:** Managing text-editing operations and synchronizing document changes across multiple clients.
+- **Canvas Development:** Working with the HTML5 Canvas API to implement drawing tools, mouse interactions, and shared drawing functionality.
+- **React Architecture:** Creating reusable components and custom hooks to separate UI, socket communication, text editing, and drawing logic.
+- **State Management:** Managing application state, user presence, connection status, and pending operations using React hooks.
+- **Backend Development:** Creating server-side event handlers and REST API endpoints using Express.js.
+- **Database Integration:** Exploring MongoDB connectivity and implementing an in-memory fallback mechanism.
+- **Deployment:** Deploying the frontend on Vercel and the backend on Render.
+- **Version Control:** Managing project development, commits, and remote repository updates using Git and GitHub.
+
+##  Future Enhancements
+
+- User authentication and authorization.
+- Persistent document storage using MongoDB.
+- Document creation, sharing, and management.
+- Unique document access links.
+- Improved mobile responsiveness.
+- Enhanced conflict resolution for simultaneous edits.
+
+##  Author
+
+**Riya Kamboj**
+
+- GitHub: [@riyakamhub15](https://github.com/riyakamhub15)
 
 ---
 
-## What to Look For in Console Logs
-
-### Server Terminal (should show):
-```
- Connected to MongoDB (or  MongoDB not available, using in-memory storage)
- Server running on http://localhost:3001
- User connected: user-abc123 (Guest-xyz)
- User Guest-xyz joining document: doc-default
- Operation received [op-123] in room doc-default from Guest-xyz
- Operation persisted [op-123] - Doc version now: 2
- Broadcasting operation [op-123] to room doc:doc-default
- Operation [op-123] completed - Broadcast to room
-```
-
-### Browser Console (F12) should show:
-```
- Initializing socket connection...
- Connected to server
- Received document state: {documentId: "doc-default", content: "...", version: 1}
- Sending operation: op-123-456
- Operation broadcast received: {operation: {...}, correlationId: "op-123-456"}
- Operation acknowledged: {correlationId: "op-123-456", success: true}
-```
-
----
-
-## Synchronization Verification Checklist
-
-- [ ] Open two browser windows to http://localhost:3001
-- [ ] Type in window 1 - text appears in window 2 immediately
-- [ ] Type in window 2 - text appears in window 1 immediately
-- [ ] Both windows show "Status: SYNCED" (blue)
-- [ ] Operation log shows operations with status
-- [ ] Both windows show same user count and names
-- [ ] F12 console shows "Operation broadcast received"
-- [ ] Server logs show "Broadcasting operation... to room"
-
----
-
-## Production Deployment
-
-For production, update `.env`:
-```
-NODE_ENV=production
-JWT_SECRET=<generate-strong-random-secret>
-MONGODB_URI=<your-production-mongodb-url>
-REDIS_HOST=<your-redis-host>
-```
-
-Then deploy to cloud platform (Heroku, Railway, AWS, etc.)
-
----
-
-## Support
-
-If synchronization still isn't working:
-1. Check server logs (all messages should have ✅ or ⏳)
-2. Check browser console (F12)
-3. Verify `/health` endpoint returns healthy
-4. Verify `/debug/rooms` shows both users connected
-5. Check firewall isn't blocking port 3001
-
-All operations are logged with correlation IDs for debugging!
-
+If you find this project interesting, consider giving the repository a star!
